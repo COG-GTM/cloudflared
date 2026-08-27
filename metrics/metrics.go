@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	_ "net/http/pprof" //nolint:gosec // G108: the sensitive /debug/pprof/cmdline endpoint is explicitly blocked in newMetricsHandler
+	_ "net/http/pprof" //nolint:gosec // G108: the pprof tree is only reachable from the loopback interface and /debug/pprof/cmdline is explicitly blocked in newMetricsHandler
 	"runtime"
 	"sync"
 	"time"
@@ -65,6 +65,39 @@ type orchestrator interface {
 	GetVersionedConfigJSON() ([]byte, error)
 }
 
+// isLoopbackRequest reports whether the request was made by a peer on the
+// loopback interface. The metrics server can be bound to a non-loopback
+// address (it always is in the virtual runtime), so the peer address is the
+// only reliable way to tell local callers from network-adjacent ones.
+func isLoopbackRequest(request *http.Request) bool {
+	host, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err != nil {
+		host = request.RemoteAddr
+	}
+
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+
+	return ip.IsLoopback()
+}
+
+// loopbackOnly restricts a handler to callers on the loopback interface.
+// It guards the endpoints that disclose the tunnel's internal topology and
+// host information (pprof, /config, /diag/*), which have no authentication of
+// their own.
+func loopbackOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackRequest(r) {
+			http.Error(w, "forbidden: endpoint is only available from the loopback interface", http.StatusForbidden)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func newMetricsHandler(
 	config Config,
 	log *zerolog.Logger,
@@ -75,7 +108,7 @@ func newMetricsHandler(
 	router.HandleFunc("/debug/pprof/cmdline", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	})
-	router.Handle("/debug/", http.DefaultServeMux)
+	router.Handle("/debug/", loopbackOnly(http.DefaultServeMux))
 	router.Handle("/metrics", promhttp.Handler())
 	router.HandleFunc("/healthcheck", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "OK\n")
@@ -87,7 +120,7 @@ func newMetricsHandler(
 		_, _ = fmt.Fprintf(w, `{"hostname":"%s"}`, config.QuickTunnelHostname)
 	})
 	if config.Orchestrator != nil {
-		router.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
+		router.Handle("/config", loopbackOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			json, err := config.Orchestrator.GetVersionedConfigJSON()
 			if err != nil {
 				w.WriteHeader(500)
@@ -96,10 +129,14 @@ func newMetricsHandler(
 				return
 			}
 			_, _ = w.Write(json)
-		})
+		})))
 	}
 
-	config.DiagnosticHandler.InstallEndpoints(router)
+	// The diagnostic endpoints are all rooted at /diag/, so they can be
+	// installed on their own mux and mounted behind the loopback guard.
+	diagRouter := http.NewServeMux()
+	config.DiagnosticHandler.InstallEndpoints(diagRouter)
+	router.Handle("/diag/", loopbackOnly(diagRouter))
 
 	return router
 }
@@ -147,8 +184,12 @@ func ServeMetrics(
 	log *zerolog.Logger,
 ) (err error) {
 	var wg sync.WaitGroup
-	// Metrics port is privileged, so no need for further access control
-	trace.AuthRequest = func(*http.Request) (bool, bool) { return true, true }
+	// The metrics server may be bound to a non-loopback address, so only allow
+	// the trace endpoints (and their sensitive contents) for local callers.
+	trace.AuthRequest = func(request *http.Request) (any, sensitive bool) {
+		loopback := isLoopbackRequest(request)
+		return loopback, loopback
+	}
 	// TODO: parameterize ReadTimeout and WriteTimeout. The maximum time we can
 	// profile CPU usage depends on WriteTimeout
 	h := newMetricsHandler(config, log)
