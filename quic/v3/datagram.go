@@ -148,14 +148,25 @@ func (s *UDPSessionRegistrationDatagram) UnmarshalBinary(data []byte) error {
 		return wrapUnmarshalErr(ErrInvalidDatagramType)
 	}
 
-	requestID, err := RequestIDFromSlice(data[6:22])
-	if err != nil {
-		return wrapUnmarshalErr(err)
+	// The smallest valid registration datagram is the IPv4 variant; the fixed-offset fields below can only be
+	// read once the datagram is known to be at least that long.
+	if len(data) < sessionRegistrationIPv4DatagramHeaderLen {
+		return wrapUnmarshalErr(ErrDatagramHeaderTooSmall)
 	}
 
 	traced := (data[1] & sessionRegistrationFlagsTracedMask) == sessionRegistrationFlagsTracedMask
 	bundled := (data[1] & sessionRegistrationFlagsBundledMask) == sessionRegistrationFlagsBundledMask
 	ipv6 := (data[1] & sessionRegistrationFlagsIPMask) == sessionRegistrationFlagsIPMask
+
+	// An IPv6 destination extends the header by 12 bytes, so it requires a second length validation.
+	if ipv6 && len(data) < sessionRegistrationIPv6DatagramHeaderLen {
+		return wrapUnmarshalErr(ErrDatagramHeaderTooSmall)
+	}
+
+	requestID, err := RequestIDFromSlice(data[6:22])
+	if err != nil {
+		return wrapUnmarshalErr(err)
+	}
 
 	port := binary.BigEndian.Uint16(data[2:4])
 	var datagramHeaderSize int
