@@ -216,7 +216,7 @@ func buildURL(c *cli.Context, log *zerolog.Logger, res cfapi.ManagementResource)
 		}
 	}
 
-	claims, err := management.ParseToken(token)
+	claims, err := management.ParseUnverifiedToken(token)
 	if err != nil {
 		return url.URL{}, fmt.Errorf("failed to determine if token is FED: %w", err)
 	}

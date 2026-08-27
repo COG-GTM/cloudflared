@@ -12,25 +12,35 @@ const (
 	accessClaimsCtxKey ctxKey = iota
 )
 
-var errMissingAccessToken = managementError{Code: 1001, Message: "missing access_token query parameter"}
+var (
+	errMissingAccessToken = managementError{Code: 1001, Message: "missing access_token query parameter"}
+	errManagementDisabled = managementError{Code: 1002, Message: "management api is disabled: no trusted token verification keys are configured"}
+)
 
 // HTTP middleware setting the parsed access_token claims in the request context
-func ValidateAccessTokenQueryMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Validate access token
-		accessToken := r.URL.Query().Get("access_token")
-		if accessToken == "" {
-			writeHTTPErrorResponse(w, errMissingAccessToken)
-			return
-		}
-		token, err := ParseToken(accessToken)
-		if err != nil {
-			writeHTTPErrorResponse(w, errMissingAccessToken)
-			return
-		}
-		r = r.WithContext(context.WithValue(r.Context(), accessClaimsCtxKey, token))
-		next.ServeHTTP(w, r)
-	})
+func ValidateAccessTokenQueryMiddleware(validator *TokenValidator) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if validator == nil {
+				writeHTTPErrorResponse(w, errManagementDisabled)
+				return
+			}
+
+			// Validate access token
+			accessToken := r.URL.Query().Get("access_token")
+			if accessToken == "" {
+				writeHTTPErrorResponse(w, errMissingAccessToken)
+				return
+			}
+			token, err := validator.ParseToken(accessToken)
+			if err != nil {
+				writeHTTPErrorResponse(w, errMissingAccessToken)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), accessClaimsCtxKey, token))
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // Middleware validation error struct for returning to the eyeball

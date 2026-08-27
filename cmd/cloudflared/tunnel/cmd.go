@@ -103,6 +103,7 @@ var (
 		"no-chunked-encoding",
 		"http2-origin",
 		cfdflags.ManagementHostname,
+		cfdflags.ManagementJWTPublicKey,
 		"service-op-ip",
 		"local-ssh-port",
 		"ssh-idle-timeout",
@@ -445,9 +446,24 @@ func StartServer(
 		managementHostname = c.String(cfdflags.ManagementHostname)
 	}
 
+	var tokenValidator *management.TokenValidator
+	if keyPath := c.String(cfdflags.ManagementJWTPublicKey); keyPath != "" {
+		keys, err := management.LoadPublicKeys(keyPath)
+		if err != nil {
+			return fmt.Errorf("failed to load management JWT public keys: %w", err)
+		}
+		tokenValidator, err = management.NewTokenValidator(keys, namedTunnel.Credentials.TunnelID, namedTunnel.Credentials.AccountTag)
+		if err != nil {
+			return fmt.Errorf("failed to create management token validator: %w", err)
+		}
+	} else {
+		log.Warn().Msg("management API is disabled because no trusted token verification keys are configured")
+	}
+
 	mgmt := management.New(
 		managementHostname,
 		c.Bool("management-diagnostics"),
+		tokenValidator,
 		serviceIP,
 		connectorID,
 		c.String(cfdflags.ConnectorLabel),
@@ -1078,6 +1094,12 @@ func configureProxyFlags(shouldHide bool) []cli.Flag {
 			EnvVars: []string{"TUNNEL_MANAGEMENT_HOSTNAME"},
 			Hidden:  true,
 			Value:   "management.argotunnel.com",
+		}),
+		altsrc.NewStringFlag(&cli.StringFlag{
+			Name:    cfdflags.ManagementJWTPublicKey,
+			Usage:   "Path to a JWKS or PEM file with the trusted ES256 public key(s) used to verify management access tokens; without it the management API is disabled.",
+			EnvVars: []string{"TUNNEL_MANAGEMENT_JWT_PUBLIC_KEY"},
+			Hidden:  true,
 		}),
 		altsrc.NewStringFlag(&cli.StringFlag{
 			Name:    "service-op-ip",
