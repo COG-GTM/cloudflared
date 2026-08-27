@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -113,6 +114,86 @@ func TestSessionRegistration_MarshalUnmarshal(t *testing.T) {
 		if !compareRegistrationDatagrams(t, tt, &unmarshaled) {
 			t.Errorf("not equal:\n%+v\n%+v", tt, &unmarshaled)
 		}
+	}
+}
+
+func TestSessionRegistration_UnmarshalBinaryLength(t *testing.T) {
+	minimalIPv6 := make([]byte, 38)
+	minimalIPv6[1] = 0x01
+	tests := []struct {
+		name    string
+		data    []byte
+		wantErr bool
+	}{
+		{
+			name:    "empty",
+			data:    []byte{},
+			wantErr: true,
+		},
+		{
+			name:    "one byte",
+			data:    []byte{0x00},
+			wantErr: true,
+		},
+		{
+			name:    "two bytes with IPv6 flag",
+			data:    []byte{0x00, 0x01},
+			wantErr: true,
+		},
+		{
+			name: "minimal valid IPv4 registration",
+			data: make([]byte, 26),
+		},
+		{
+			name: "minimal valid IPv6 registration",
+			data: minimalIPv6,
+		},
+	}
+	for length := 1; length <= 25; length++ {
+		data := make([]byte, length)
+		data[0] = byte(v3.UDPSessionRegistrationType)
+		tests = append(tests, struct {
+			name    string
+			data    []byte
+			wantErr bool
+		}{
+			name:    fmt.Sprintf("IPv4 flags zero length %d", length),
+			data:    data,
+			wantErr: true,
+		})
+	}
+	for length := 22; length <= 37; length++ {
+		data := make([]byte, length)
+		data[0] = byte(v3.UDPSessionRegistrationType)
+		data[1] = 0x01
+		tests = append(tests, struct {
+			name    string
+			data    []byte
+			wantErr bool
+		}{
+			name:    fmt.Sprintf("IPv6 length %d", length),
+			data:    data,
+			wantErr: true,
+		})
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Errorf("UnmarshalBinary panicked: %v", recovered)
+				}
+			}()
+
+			err := (&v3.UDPSessionRegistrationDatagram{}).UnmarshalBinary(tt.data)
+			if tt.wantErr {
+				if !errors.Is(err, v3.ErrDatagramHeaderTooSmall) {
+					t.Errorf("expected ErrDatagramHeaderTooSmall, got %v", err)
+				}
+			} else if err != nil {
+				t.Errorf("expected valid registration to unmarshal, got %v", err)
+			}
+		})
 	}
 }
 
