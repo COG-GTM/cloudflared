@@ -167,6 +167,9 @@ const (
 	// Management hostname to signify incoming management requests
 	ManagementHostname = "management-hostname"
 
+	// ManagementJWTPublicKey is the path to trusted public keys for management access token verification.
+	ManagementJWTPublicKey = "management-jwt-public-key"
+
 	// Automatically close the login interstitial browser window after the user makes a decision.
 	AutoCloseInterstitial = "auto-close"
 )

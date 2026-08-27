@@ -66,6 +66,7 @@ type ManagementService struct {
 
 func New(managementHostname string,
 	enableDiagServices bool,
+	validator *TokenValidator,
 	serviceIP string,
 	clientID uuid.UUID,
 	label string,
@@ -82,7 +83,10 @@ func New(managementHostname string,
 		metricsHandler: promhttp.Handler(),
 	}
 	r := chi.NewRouter()
-	r.Use(ValidateAccessTokenQueryMiddleware)
+	r.Use(ValidateAccessTokenQueryMiddleware(validator))
+	if validator == nil {
+		log.Warn().Msg("management API will reject all requests until trusted keys are configured")
+	}
 
 	// Default management services
 	r.With(corsHandler).Get("/ping", ping)

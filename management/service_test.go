@@ -2,6 +2,9 @@ package management
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,16 +27,41 @@ var (
 )
 
 func TestDisableDiagnosticRoutes(t *testing.T) {
-	mgmt := New("management.argotunnel.com", false, "1.1.1.1:80", uuid.Nil, "", &noopLogger, nil)
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	mgmt := New("management.argotunnel.com", false, testTokenValidator(t, key), "1.1.1.1:80", uuid.Nil, "", &noopLogger, nil)
 	for _, path := range []string{"/metrics", "/debug/pprof/goroutine", "/debug/pprof/heap"} {
 		t.Run(strings.Replace(path, "/", "_", -1), func(t *testing.T) {
-			req := httptest.NewRequest("GET", managementHostname+path+"?access_token="+validToken, nil)
+			req := httptest.NewRequest("GET", managementHostname+path+"?access_token="+signToken(t, validManagementClaims(), key), nil)
 			recorder := httptest.NewRecorder()
 			mgmt.ServeHTTP(recorder, req)
 			resp := recorder.Result()
 			require.Equal(t, http.StatusNotFound, resp.StatusCode)
 		})
 	}
+}
+
+func TestManagementServiceRejectsForeignToken(t *testing.T) {
+	t.Parallel()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	foreignKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	mgmt := New("management.argotunnel.com", false, testTokenValidator(t, key), "1.1.1.1:80", uuid.Nil, "", &noopLogger, nil)
+	req := httptest.NewRequest("GET", managementHostname+"/ping?access_token="+signToken(t, validManagementClaims(), foreignKey), nil)
+	recorder := httptest.NewRecorder()
+	mgmt.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusBadRequest, recorder.Result().StatusCode)
+}
+
+func TestManagementServiceNilValidator(t *testing.T) {
+	t.Parallel()
+	mgmt := New("management.argotunnel.com", false, nil, "1.1.1.1:80", uuid.Nil, "", &noopLogger, nil)
+	req := httptest.NewRequest("GET", managementHostname+"/ping?access_token=anything", nil)
+	recorder := httptest.NewRecorder()
+	mgmt.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusBadRequest, recorder.Result().StatusCode)
 }
 
 func TestReadEventsLoop(t *testing.T) {
